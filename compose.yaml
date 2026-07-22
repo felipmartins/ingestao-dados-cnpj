@@ -1,0 +1,71 @@
+name: stefania
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stefania}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stefania_local}
+      POSTGRES_DB: ${POSTGRES_DB:-datawarehouse}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-init-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stefania} -d ${POSTGRES_DB:-datawarehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stefania}:${POSTGRES_PASSWORD:-stefania_local}@postgres:5432/${POSTGRES_DB:-datawarehouse}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  pipeline:
+    build: .
+    profiles: ["tools"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stefania}:${POSTGRES_PASSWORD:-stefania_local}@postgres:5432/${POSTGRES_DB:-datawarehouse}
+      PIPELINE_POLL_INTERVAL: ${PIPELINE_POLL_INTERVAL:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/inbox:/data/inbox:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  metabase:
+    image: metabase/metabase:v0.61.2
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: 5432
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: ${POSTGRES_USER:-stefania}
+      MB_DB_PASS: ${POSTGRES_PASSWORD:-stefania_local}
+    ports:
+      - "${METABASE_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
